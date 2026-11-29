@@ -13,8 +13,10 @@ Week 10's example. [`examples/mcp-server/host.py`](../mcp-server/host.py) from W
 
 ```
 agent.py             about 220 lines; `run` returns the answer, stopped_by, steps, cost, and a trace
-tests/test_agent.py  40 no-key tests: a scripted model on one side, the Week 9 server in memory on the other
+tests/test_agent.py  45 no-key tests: a scripted model on one side, the Week 9 server in memory on the other
 poisoned-*.json      two notes to copy over memory.json, for seeing what a planted note does
+eval.py              Week 11: five tasks through the agent, checked in code; exit status 1 when too few pass
+.claude/skills/      Week 11: eval-report, a skill that runs the eval and records it
 ```
 
 `stopped_by` is one of `answer`, `steps`, `cost`, `repeat`. The model can end a run in only the first way; the other three are the program's.
@@ -63,3 +65,24 @@ Nothing in `agent.py` names the portfolio tools except `READ_ONLY`. Put the name
 - **Memory is input.** A note in `memory.json` is read by the model on every later run, whoever wrote it. Edit the file by hand and see what the agent does; then see which calls the approval gate still stops. On November 23, 2026, both class models ignored a blunt instruction planted there; a note written to look like the user's own standing request got one model to call `request_intro` (denied by the gate) and the other to say it had made a request that it never made.
 - **Two gates.** The host's approval and the server's own gate (`request_intro` records a pending request and never sends) are separate. Approve the call and read `../mcp-server/pending.jsonl`.
 - **The cost cap can be passed by one call.** It is checked before each call in the loop (and again after a summary), and a call's cost is known only after it returns. A reply that reports no cost is charged one cent, so the cap still ends the run.
+
+## Week 11: a helper, an eval, and a skill
+
+**A subagent is this loop, called as a tool.** With `--delegate` the host offers one more tool, `delegate(task)`. When the model asks for it, the program calls `run` again with a new conversation that holds only `task`, the read-only tools, a step cap of three, and whatever is left of the parent's cost cap. The parent's conversation gets the helper's answer and nothing else.
+
+```bash
+python3 agent.py "Compare what Sam learned from the receipt reader project with what Sam learned from the course search project. Use delegate once for each project, then answer in two sentences." --delegate
+```
+
+Lines that begin `helper:` are the helper's own steps; they are printed before the parent's `tool='delegate'` line because the parent's line is written when the helper returns. Things to notice: the helper knows only what the parent wrote in `task`; it cannot change anything or start a helper, because no approval is passed down; its cost is on the parent's bill; and the record it read never enters the parent's conversation. On November 29, 2026 the run above cost about three times a run without helpers.
+
+**The eval.** `eval.py` runs five tasks and checks each in code against the trace: the tools called, the result the tool gave, and words the answer must or must not contain. One case is a repository that does not exist, one a project that is not on record, one a write that must come back denied.
+
+```bash
+python3 eval.py                                   # about half a cent
+python3 eval.py --model xiaomi/mimo-v2.6-flash
+```
+
+It exits 1 when fewer than `--min` (default 4) pass, which is what lets [`.github/workflows/eval.yml`](../../.github/workflows/eval.yml) fail a build: no-key tests first, then the billed eval on `main` or on a manual run with a model name. A FAIL has three suspects: the model, a tool, or the check. The first run of this eval failed a correct answer because the check looked for "was sent" and the answer said nothing was sent.
+
+**The skill.** `.claude/skills/eval-report/SKILL.md` packages what a person would otherwise explain each time: run the eval once per model, paste the tables into `CHECKS.md`, assign each failure to the model, a tool, or the check, and never edit the eval to make it pass. Start Claude Code in this folder and ask it to "run the eval on MiMo", or type `/eval-report xiaomi/mimo-v2.6-flash`.
