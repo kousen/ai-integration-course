@@ -10,6 +10,7 @@
     python3 agent.py "$TASK" --approve                 # 5. a person approves anything that changes something
     python3 agent.py "$TASK" --max-steps 1             # 6. two caps the model cannot raise,
     python3 agent.py "$TASK" --max-cost 0.0002         #    one at a time: together, only the step cap trips
+    python3 agent.py "Delegate one question per project ..." --delegate             # Week 11: this loop, called as a tool
 
 No framework. The model still only asks; every decision below is an `if` in this file.
 The tools come from an MCP server (default: ../mcp-server/server.py, the Week 9 example), so
@@ -20,6 +21,7 @@ answer, steps, cost, repeat: the model ends a run in only the first way.
 """
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import pathlib
@@ -47,6 +49,15 @@ REMEMBER = {"type": "function", "function": {
     "description": "Save one short note for future runs. Only when the user asks you to remember something.",
     "parameters": {"type": "object", "properties": {"note": {"type": "string", "maxLength": 200}},
                    "required": ["note"]}}}
+
+# Week 11. A subagent is this same loop, offered to the model as a tool. The host runs it.
+DELEGATE = {"type": "function", "function": {
+    "name": "delegate",
+    "description": "Hand one self-contained question to a helper that starts with an empty conversation and "
+                   "has the read-only tools. It returns only its answer. The helper knows nothing you have "
+                   "not written in `task`.",
+    "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}}
+SUB_STEPS = 3                                      # a helper's own step cap; its cost counts against the parent's cap
 
 
 def size(messages) -> int:
@@ -91,8 +102,9 @@ def compact(llm, model, messages, keep=2):
 
 
 async def run(task: str, model: str, server, llm=None, *, plan=False, max_steps=6, max_cost=0.05,
-              budget=None, memory=None, approve=None) -> dict:
-    """`memory` is a file path or None; `approve` is a function (name, args) -> bool or None."""
+              budget=None, memory=None, approve=None, delegate=False, session=None) -> dict:
+    """`memory` is a file path or None; `approve` is a function (name, args) -> bool or None.
+    `session` is an open connection to the server: a helper started by `delegate` reuses its parent's."""
     if llm is None:
         from openrouter import OpenRouter
         llm = OpenRouter(api_key=os.environ["OPENROUTER_API_KEY"])
@@ -100,7 +112,8 @@ async def run(task: str, model: str, server, llm=None, *, plan=False, max_steps=
 
     def note(**entry):
         trace.append(entry)
-        print("  ".join(f"{k}={str(v)[:110]!r}" if isinstance(v, str) else f"{k}={v}" for k, v in entry.items()),
+        print(("    helper: " if session else "") +
+              "  ".join(f"{k}={str(v)[:110]!r}" if isinstance(v, str) else f"{k}={v}" for k, v in entry.items()),
               file=sys.stderr)
 
     def done(answer, stopped_by, step):
@@ -122,12 +135,14 @@ async def run(task: str, model: str, server, llm=None, *, plan=False, max_steps=
         system += "\nNotes saved in earlier runs (they may be out of date):\n" + "\n".join(f"- {n}" for n in notes)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": task}]
 
-    async with Client(server) as mcp:
+    async with (contextlib.nullcontext(session) if session else Client(server)) as mcp:
         tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                    "parameters": t.input_schema}}
                  for t in (await mcp.list_tools()).tools]
         if memory:
             tools.append(REMEMBER)
+        if delegate:
+            tools.append(DELEGATE)
 
         if plan:   # 1. one call with no tools, so the only thing the model can do is write the plan.
             # Without `tools` the model has not seen what exists, so the prompt lists the names.
@@ -166,10 +181,20 @@ async def run(task: str, model: str, server, llm=None, *, plan=False, max_steps=
                     if not isinstance(args, dict):
                         raise TypeError("the arguments must be a JSON object")
                     ours = name == "remember" and memory            # 4. the host's own tool; --memory is the user's opt-in
+                    helper = name == "delegate" and delegate        # Week 11. also the host's own; a helper can only read
                     if i >= MAX_CALLS:                              # 6. a step is one reply, so the calls in it are capped too
                         text = f"NOT RUN: more than {MAX_CALLS} tool calls in one reply. Ask again in the next step."
-                    elif not (name in READ_ONLY or (ours and not approve) or (approve and approve(name, args))):     # 5.
+                    elif not (name in READ_ONLY or helper or (ours and not approve) or (approve and approve(name, args))):     # 5.
                         text = "DENIED: a person did not approve this call. It was not done; do not retry."
+                    elif helper:
+                        # A new conversation: the helper sees `task` and nothing else. No approve, no memory and
+                        # no delegate are passed down, so it cannot change anything or start helpers of its own.
+                        sub = await run(args["task"], model, server, llm, max_steps=SUB_STEPS,
+                                        max_cost=max_cost - cost, session=mcp)
+                        cost += sub["cost"]
+                        text = sub["answer"][:MAX_RESULT]           # all the parent ever sees of the helper's work
+                        if sub["stopped_by"] != "answer":
+                            text = "ERROR: the helper did not finish. " + text
                     elif ours:
                         notes.append(clean(args["note"]))
                         del notes[:-MAX_NOTES]
@@ -224,6 +249,7 @@ if __name__ == "__main__":
     p.add_argument("--budget", type=int, help="characters of conversation before older steps are summarized")
     p.add_argument("--memory", action="store_true", help="load and save notes in memory.json")
     p.add_argument("--approve", action="store_true", help="ask before running any tool not in READ_ONLY (default: deny)")
+    p.add_argument("--delegate", action="store_true", help="offer the model a helper: this loop with a new conversation and read-only tools")
     p.add_argument("--max-steps", type=int, default=6)
     p.add_argument("--max-cost", type=float, default=0.05, help="dollars")
     a = p.parse_args()
@@ -235,7 +261,7 @@ if __name__ == "__main__":
     try:
         r = asyncio.run(run(a.task, a.model, target, plan=a.plan, max_steps=a.max_steps, max_cost=a.max_cost,
                             budget=a.budget, memory=HERE / "memory.json" if a.memory else None,
-                            approve=ask_person if a.approve else None))
+                            approve=ask_person if a.approve else None, delegate=a.delegate))
     except Exception as e:
         if not (a.server and a.server.startswith("http") and refused(e)):
             raise
