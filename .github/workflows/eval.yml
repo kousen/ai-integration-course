@@ -1,0 +1,60 @@
+# The Maintain stage in one file: when the agent, its server or its tools change, run the
+# no-key tests and then the five-task billed eval. Copy to .github/workflows/eval.yml in your
+# project and change the paths.
+#
+# The key: Settings > Secrets and variables > Actions > New repository secret, named
+# OPENROUTER_API_KEY. Use a key made for this purpose, with a monthly limit of a dollar or two
+# and an expiry date. GitHub does not give secrets to pull requests from forks, and this
+# workflow never prints it. Without the secret the eval job says so and passes.
+#
+# "Run workflow" on the Actions page takes a model name: that is the question to ask when a
+# model is retired, repriced or replaced.
+name: eval
+on:
+  push:
+    branches: [main]
+    paths: ["examples/agent-loop/**", "examples/mcp-server/**", "examples/tool-loop/**", ".github/workflows/eval.yml"]
+  pull_request:
+    paths: ["examples/agent-loop/**", "examples/mcp-server/**", "examples/tool-loop/**", ".github/workflows/eval.yml"]
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "OpenRouter model to evaluate"
+        default: "minimax/minimax-m3"
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r examples/agent-loop/requirements.txt uvicorn
+      - run: python3 -m pytest -q examples/tool-loop/tests/test_loop.py
+      - run: python3 -m pytest -q examples/mcp-server/tests
+      - run: python3 -m pytest -q examples/agent-loop/tests
+  eval:
+    needs: tests                      # no billed call until the free checks pass
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r examples/agent-loop/requirements.txt
+      - name: Five tasks, checked in code
+        working-directory: examples/agent-loop
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}       # the commits tool reads public repositories; this only lifts the rate limit
+          MODEL: ${{ inputs.model || 'minimax/minimax-m3' }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::warning::OPENROUTER_API_KEY is not a secret in this repository, so the billed eval did not run."
+            exit 0
+          fi
+          python3 eval.py --model "$MODEL"

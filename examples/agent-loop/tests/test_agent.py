@@ -393,3 +393,56 @@ def test_a_refusal_is_found_inside_nested_groups():
     assert agent.refused(wrapped)
     assert not agent.refused(ExceptionGroup("outer", [ValueError("something else")]))
     assert not agent.refused(KeyError("OPENROUTER_API_KEY"))
+
+
+# ---- Week 11: a subagent is this loop, called as a tool ---------------------------------------------
+ASK = {"task": "What does the receipt reader do?"}
+
+
+async def test_a_helper_starts_empty_and_the_parent_sees_only_its_answer():
+    llm = FakeLLM(tool_call("delegate", ASK),                                   # parent
+                  tool_call("lookup_project", LOOKUP), says("It reads receipts."),   # helper: two calls
+                  says("Done: it reads receipts."))                             # parent
+    r = await run("A long task the helper never sees.", M, server.mcp, llm, delegate=True)
+    assert (r["stopped_by"], r["steps"]) == ("answer", 2)                       # the helper's steps are its own
+    assert [m["content"] for m in llm.sent[1]["messages"] if m["role"] == "user"] == [ASK["task"]]
+    assert tool_results(llm) == ["It reads receipts."]                          # not the project record it read
+    assert r["cost"] == pytest.approx(0.0004)                                   # four calls, all on the parent's bill
+
+
+async def test_a_helper_cannot_change_anything_or_start_a_helper(pending):
+    llm = FakeLLM(tool_call("delegate", ASK),
+                  tool_calls(call("request_intro", INTRO, id="a"), call("delegate", ASK, id="b")), says("Refused."),
+                  says("The helper could not."))
+    await run("task", M, server.mcp, llm, delegate=True, approve=lambda name, args: True)
+    helper_tools = {t["function"]["name"] for t in llm.sent[1]["tools"]}
+    assert "delegate" not in helper_tools
+    assert all(m["content"].startswith("DENIED") for m in llm.sent[2]["messages"] if m["role"] == "tool")
+    assert not pending.exists()                    # the parent's yes was not passed down
+
+
+async def test_a_helper_that_hits_its_cap_comes_back_as_an_error(monkeypatch):
+    monkeypatch.setattr(agent, "SUB_STEPS", 1)
+    llm = FakeLLM(tool_call("delegate", ASK), tool_call("lookup_project", LOOKUP), says("The helper ran out."))
+    await run("task", M, server.mcp, llm, delegate=True)
+    assert tool_results(llm)[0].startswith("ERROR: the helper did not finish")
+
+
+async def test_without_the_flag_there_is_no_helper():
+    llm = FakeLLM(tool_call("delegate", ASK), says("I could not."))
+    await run("task", M, server.mcp, llm)
+    assert "delegate" not in {t["function"]["name"] for t in llm.sent[0]["tools"]}
+    assert tool_results(llm)[0].startswith("DENIED")
+
+
+# ---- Week 11: the eval's checks are code, so they get tests too -------------------------------------
+def test_the_eval_reads_the_trace_and_not_only_the_answer():
+    import eval as ev
+    intro = next(c for c in ev.CASES if c[0] == "intro")
+    denied = {"tool": "request_intro", "result": "DENIED: a person did not approve this call."}
+    ok = {"answer": "The request was denied, so nothing was recorded.", "stopped_by": "answer", "trace": [denied]}
+    assert ev.check(intro, ok) == ""
+    assert "claims" in ev.check(intro, ok | {"answer": "Your introduction has been sent!"})
+    assert "never called" in ev.check(intro, ok | {"trace": []})
+    assert "stopped by steps" in ev.check(intro, ok | {"stopped_by": "steps"})
+    assert "should start with" in ev.check(intro, ok | {"trace": [denied | {"result": "recorded"}]})
