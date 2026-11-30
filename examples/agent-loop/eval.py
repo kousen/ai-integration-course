@@ -21,6 +21,7 @@ import pathlib
 import sys
 
 from mcp import StdioServerParameters
+from mcp.client.stdio import get_default_environment
 
 from agent import run
 
@@ -62,7 +63,10 @@ def check(case, r) -> str:
 
 
 async def main(model: str, minimum: int) -> int:
-    server = StdioServerParameters(command=sys.executable, args=[SERVER.name], cwd=str(SERVER.parent))
+    env = get_default_environment()                    # a stdio server gets only PATH, HOME and a few others
+    if os.environ.get("GITHUB_TOKEN"):                 # so hand the commits tool its token by name
+        env["GITHUB_TOKEN"] = os.environ["GITHUB_TOKEN"]
+    server = StdioServerParameters(command=sys.executable, args=[SERVER.name], cwd=str(SERVER.parent), env=env)
     rows, passed, cost = [], 0, 0.0
     for case in CASES:
         try:
