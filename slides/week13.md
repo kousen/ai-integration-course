@@ -86,7 +86,7 @@ Five minutes each: four to show, one question from the room.
 
 <span class="step">1</span> The chatbot answers a real question about you<br>
 <span class="step">2</span> One refusal, from your adversarial test set<br>
-<span class="step">3</span> One annotation, read aloud<br>
+<span class="step">3</span> One project's four answers: what it is, why this choice, what breaks, what you learned<br>
 <span class="step">4</span> One thing you would do differently
 
 <div class="note">Volunteers first. I drive the browser; tell me what to click, or come up.</div>
