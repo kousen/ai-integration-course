@@ -73,8 +73,6 @@ the site URL is needed to open it. Eight of eleven have booked.
 - After that, missing work is a zero, and there are no regrades.
 - This covers labs, certificates, team work, the portfolio, and fixes offered in feedback.
 
-<div class="statement">In your exam I can only ask about work I have seen. Before your own exam is better.</div>
-
 <!--
 1:33–1:35. Every assignment in Moodle is open until then, including ones
 whose due date passed weeks ago. One date for everyone.
@@ -145,7 +143,7 @@ Five areas, the same for everyone:
 - **Agents and harnesses:** how a run ends, approval, memory, subagents, injected instructions
 - **Method and shipping:** the chain, keys, deployment, CI, Maintain
 
-<div class="note">Plus one question about your own work.</div>
+<div class="note">Plus one question about your team project or your portfolio.</div>
 
 <!--
 3:05. The important ideas, not the details: no obscure flags, no slash
